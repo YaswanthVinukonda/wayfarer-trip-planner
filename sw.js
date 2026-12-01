@@ -1,6 +1,6 @@
 /* Wayfarer offline support: app shell cached on install; maps, photos and libraries cached as you use them. */
-const SHELL = 'wayfarer-shell-v1', RUNTIME = 'wayfarer-runtime-v1';
-const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'manifest.webmanifest', 'icon.svg'];
+const SHELL = 'wayfarer-shell-v2', RUNTIME = 'wayfarer-runtime-v1';
+const FILES = ['./', 'index.html', 'styles.css', 'core.js', 'app.js', 'manifest.webmanifest', 'icon.svg'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== SHELL && k !== RUNTIME).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 const CACHEABLE = /(basemaps\.cartocdn\.com|cdnjs\.cloudflare\.com|fonts\.(googleapis|gstatic)\.com|upload\.wikimedia\.org)/;
