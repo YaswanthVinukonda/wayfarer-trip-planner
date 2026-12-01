@@ -135,17 +135,19 @@ async function autoCover(dest) {
   if (name) tries.push('Tourism in ' + name);
   if (country && country !== name) tries.push('Tourism in ' + country);
   if (name) tries.push(name);
-  for (const tt of tries) { try { const r = await wikiLead(tt); if (r) return r; } catch (e) { /* try next */ } }
-  try { const r = await commonsSearch(name + ' skyline landmark', 6); if (r[0]) return r[0]; } catch (e) { /* none */ }
+  let reached = false;
+  for (const tt of tries) { try { const r = await wikiLead(tt); reached = true; if (r) return r; } catch (e) { /* try next */ } }
+  try { const r = await commonsSearch(name + ' skyline landmark', 6); reached = true; if (r[0]) return r[0]; } catch (e) { /* none */ }
+  if (!reached) throw new Error('offline');
   return null;
 }
 async function coverChoices(dest) {
   const name = dest.name || dest.label || '';
   const qs = [name + ' skyline', name + ' landmark', name + ' landscape', name + ' panorama'];
   const seen = new Set(), out = [];
-  try { const lead = await autoCover(dest); if (lead) { seen.add(lead.url); out.push(lead); } } catch (e) { /* ignore */ }
-  const res = await Promise.allSettled(qs.map(q => commonsSearch(q, 10)));
+  const res = await Promise.allSettled([autoCover(dest).then(x => x ? [x] : [])].concat(qs.map(q => commonsSearch(q, 10))));
   res.forEach(r => { if (r.status === 'fulfilled') r.value.forEach(x => { if (!seen.has(x.url)) { seen.add(x.url); out.push(x); } }); });
+  if (!out.length && res.slice(1).every(r => r.status === 'rejected')) throw new Error('offline');
   return out.slice(0, 24);
 }
 async function nearbyPlaces(ll) {
@@ -213,7 +215,7 @@ function openSheet(o) {
   s.hidden = false; document.body.style.overflow = 'hidden';
   const f = $('#sheetBody form'); if (f) f.addEventListener('submit', e => { e.preventDefault(); if (o.submit) o.submit(new FormData(f), f); });
   if (o.mount) o.mount($('#sheetBody'));
-  const first = $('#sheetBody input:not([type=hidden]):not([type=checkbox]),#sheetBody select,#sheetBody textarea'); if (first && !o.noFocus) setTimeout(() => first.focus(), 30);
+  const first = $('#sheetBody input:not([type=hidden]):not([type=checkbox]),#sheetBody select,#sheetBody textarea'); if (first && !o.noFocus) { try { first.focus({ preventScroll: true }); } catch (e) { first.focus(); } }
 }
 function closeSheet() { const s = $('#sheet'); s.hidden = true; s.innerHTML = ''; sheetCtx = null; document.body.style.overflow = ''; }
 const sheetErr = m => { const e = $('#sheetErr'); if (e) e.textContent = m; };
@@ -272,7 +274,7 @@ function renderTripHead(t) {
   const s = status(t), n = tripDays(t).length, tot = totals(t);
   const counts = { plan: t.items.filter(i => i.day).length, bookings: t.bookings.length, money: t.expenses.length, packing: t.packing.length ? t.packing.filter(p => p.done).length + '/' + t.packing.length : '', journal: t.journal.filter(j => j.text).length || '' };
   return '<a class="btn sm ghost back" href="#/">' + ic('back') + 'All trips</a>'
-    + '<section class="hero" style="' + coverStyle(t) + '"><div class="hero-tools"><button class="btn sm" data-act="cover">' + ic('image') + 'Cover</button><button class="btn sm" data-act="edit-trip">' + ic('edit') + 'Edit</button></div><div class="hero-in"><div class="meta"><span class="pill">' + esc(s.label) + '</span></div><h1>' + esc(t.name) + '</h1><div class="meta"><span>' + esc(frange(t)) + '</span><span>·</span><span>' + n + ' days</span><span>·</span><span>' + t.travelers.length + ' traveller' + (t.travelers.length > 1 ? 's' : '') + '</span>' + (tot.planned ? '<span>·</span><span class="mono">' + money(tot.planned, t.currency) + ' planned</span>' : '') + '</div></div>'
+    + '<section class="hero" style="' + coverStyle(t) + '"><div class="hero-tools"><button class="btn sm" data-act="cover">' + ic('image') + 'Cover</button><button class="btn sm" data-act="edit-trip">' + ic('edit') + 'Edit</button></div><div class="hero-in"><div class="meta"><span class="pill">' + esc(s.label) + '</span></div><h1>' + esc(t.name) + '</h1><div class="meta facts"><span>' + esc(frange(t)) + '</span><span>' + n + ' days</span><span>' + t.travelers.length + ' traveller' + (t.travelers.length > 1 ? 's' : '') + '</span>' + (tot.planned ? '<span class="mono">' + money(tot.planned, t.currency) + ' planned</span>' : '') + '</div></div>'
     + (t.cover && t.cover.credit ? '<div class="credit">Photo: ' + (t.cover.link ? '<a href="' + esc(t.cover.link) + '" target="_blank" rel="noopener">' + esc(t.cover.credit) + '</a>' : esc(t.cover.credit)) + '</div>' : '') + '</section>'
     + '<nav class="tabs" role="tablist" aria-label="Trip sections">' + TABS.map(([k, l]) => '<button class="tab" role="tab" aria-selected="' + (view.tab === k) + '" data-act="tab" data-tab="' + k + '">' + l + (counts[k] ? '<span class="n">' + counts[k] + '</span>' : '') + '</button>').join('') + '</nav>';
 }
@@ -357,7 +359,7 @@ function initSortable(t) {
   if (!window.Sortable) return;
   $$('.list[data-day]').forEach(el => {
     sortables.push(Sortable.create(el, {
-      group: 'stops', handle: '.grip', draggable: '.item', animation: 150, filter: '.hop', delay: 0,
+      group: 'stops', handle: '.grip', draggable: '.item', animation: 150, filter: '.hop', forceFallback: true, fallbackTolerance: 4, scroll: true, scrollSensitivity: 80, scrollSpeed: 14, bubbleScroll: true,
       onEnd: () => {
         const tr = trip(); if (!tr) return;
         $$('.list[data-day]').forEach(list => { $$('.item', list).forEach((node, k) => { const it = tr.items.find(x => x.id === node.dataset.id); if (it) { it.day = list.dataset.day; it.order = k; } }); });
