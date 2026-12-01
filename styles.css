@@ -95,7 +95,8 @@ img{max-width:100%}
 .hero::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(5,10,20,.05) 20%,rgba(5,10,20,.8))}
 .hero-in{position:relative;z-index:1;padding:20px;display:flex;flex-direction:column;gap:6px;color:#fff;width:100%}
 .hero h1{font-size:clamp(32px,7vw,56px);color:#fff}
-.hero .meta{display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:15px;color:rgba(255,255,255,.9)}
+.hero .meta{display:flex;gap:4px 8px;flex-wrap:wrap;align-items:center;font-size:15px;color:rgba(255,255,255,.9)}
+.hero .facts{gap:2px 16px}
 .hero .pill{background:rgba(255,255,255,.18);color:#fff;backdrop-filter:blur(6px)}
 .hero-tools{position:absolute;top:12px;right:12px;z-index:2;display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
 .hero-tools .btn{background:rgba(10,17,30,.55);color:#fff;border-color:rgba(255,255,255,.25);backdrop-filter:blur(6px)}
@@ -144,7 +145,8 @@ img{max-width:100%}
 .ideas .day-h{background:color-mix(in srgb,var(--signal) 9%,var(--surface2))}
 
 /* map */
-.map{width:100%;height:100%;background:var(--surface2)}
+.map{width:100%;height:100%;background:var(--surface2);position:relative;z-index:0;isolation:isolate}
+.plan-map,.map-full{position:relative;z-index:0;isolation:isolate}
 .map-full{height:min(70vh,640px);border-radius:var(--r);overflow:hidden;border:1px solid var(--line)}
 .pin{width:28px;height:28px;border-radius:50% 50% 50% 4px;transform:rotate(-45deg);display:grid;place-items:center;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.35)}
 .pin span{transform:rotate(45deg);color:#fff;font:600 12px var(--mono)}
@@ -216,6 +218,8 @@ img{max-width:100%}
 .sheet-h{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px}
 .sheet-h h2{font-size:24px}
 form{display:flex;flex-direction:column;gap:12px}
+form.row{flex-direction:row;align-items:flex-end}
+form.row>input,form.row>.f{flex:1;min-width:0}
 .f{display:flex;flex-direction:column;gap:5px;font-size:13px;font-weight:600;color:var(--muted)}
 .f input,.f select,.f textarea{border:1px solid var(--line);background:var(--surface2);border-radius:10px;padding:10px 12px;font-size:16px;font-weight:400;color:var(--ink);width:100%;min-width:0}
 .f input:focus,.f select:focus,.f textarea:focus{border-color:var(--accent);outline:none}
