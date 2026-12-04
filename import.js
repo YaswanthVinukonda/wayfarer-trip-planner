@@ -8,6 +8,7 @@
   const AIKEY = 'wayfarer.aikey';
   const MODEL = 'claude-sonnet-5-5';
   const MAX_TEXT = 60000;
+  const AI_TIMEOUT = window.__wfAiTimeout || 180000;
   let pdfLib = null, sampleFn;
 
   /* ---------- reading the file ---------- */
@@ -181,15 +182,20 @@
   }
   function apiKey() { try { return localStorage.getItem(AIKEY) || ''; } catch (e) { return ''; } }
   function parseJSON(s) { if (s && typeof s === 'object') return s; const t = String(s || '').replace(/^```(?:json)?/i, '').replace(/```\s*$/, '').trim(); const a = t.indexOf('{'), b = t.lastIndexOf('}'); return JSON.parse(a >= 0 ? t.slice(a, b + 1) : t); }
+  function withTimeout(run) {
+    const ac = new AbortController(); let tm;
+    const timeout = new Promise((_, rej) => { tm = setTimeout(() => { rej(Object.assign(new Error('timeout'), { code: 'timeout' })); ac.abort(); }, AI_TIMEOUT); });
+    return Promise.race([run(ac.signal), timeout]).finally(() => clearTimeout(tm));
+  }
   async function claudeRead(src, ctx) {
     const sample = await claudeInArtifact();
     if (sample && src.text) {
-      const r = await sample.json(prompt(ctx) + '\n\nDOCUMENT TEXT:\n' + src.text.slice(0, MAX_TEXT), { modelTier: 'default' });
+      const r = await withTimeout(signal => sample.json(prompt(ctx) + '\n\nDOCUMENT TEXT:\n' + src.text.slice(0, MAX_TEXT), { modelTier: 'default', signal }));
       return { data: parseJSON(r), by: 'Claude' };
     }
     const key = apiKey(); if (!key) return null;
     const content = src.b64 ? [{ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: src.b64 } }, { type: 'text', text: prompt(ctx) }] : [{ type: 'text', text: prompt(ctx) + '\n\nDOCUMENT TEXT:\n' + src.text.slice(0, MAX_TEXT) }];
-    const r = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }, body: JSON.stringify({ model: MODEL, max_tokens: 8000, messages: [{ role: 'user', content }] }) });
+    const r = await withTimeout(signal => fetch('https://api.anthropic.com/v1/messages', { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }, body: JSON.stringify({ model: MODEL, max_tokens: 8000, messages: [{ role: 'user', content }] }) }));
     if (r.status === 401) throw Object.assign(new Error('key'), { code: 'bad_key' });
     if (!r.ok) throw Object.assign(new Error('api ' + r.status), { code: 'api' });
     const j = await r.json(), txt = (j.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
@@ -223,25 +229,26 @@
   async function convertTo(R, target) {
     const curs = new Set([].concat(R.stops.filter(s => s.cost).map(s => s.currency), R.bookings.filter(b => b.cost).map(b => b.currency), R.expenses.map(x => x.currency)).filter(c => c && c !== target));
     if (!curs.size) return { note: '' };
-    try {
-      const r = await rates(target), conv = (v, c) => (c && c !== target && r.rates[c]) ? Math.round(v / r.rates[c] * 100) / 100 : v;
-      const missing = [...curs].filter(c => !r.rates[c]);
-      R.stops.forEach(s => { if (s.cost) { s.orig = s.currency !== target ? money(s.cost, s.currency) : ''; s.cost = conv(s.cost, s.currency); } });
-      R.bookings.forEach(b => { if (b.cost) { b.orig = b.currency !== target ? money(b.cost, b.currency) : ''; b.cost = conv(b.cost, b.currency); } });
-      R.expenses.forEach(x => { x.orig = x.currency !== target ? money(x.amount, x.currency) : ''; x.amount = conv(x.amount, x.currency); });
-      return { note: 'Amounts in ' + [...curs].filter(c => r.rates[c]).join(', ') + ' were converted to ' + target + ' at today’s rate.' + (missing.length ? ' ' + missing.join(', ') + ' could not be converted and are shown as written.' : '') };
-    } catch (e) { return { note: 'Amounts in ' + [...curs].join(', ') + ' are shown as written, because exchange rates could not be loaded.' }; }
+    let table = {};
+    try { table = (await rates(target)).rates || {}; } catch (e) { table = {}; }
+    const ok = c => !c || c === target || !!table[c];
+    const conv = (v, c) => (c && c !== target) ? Math.round(v / table[c] * 100) / 100 : v;
+    // A cost that cannot be converted keeps its original amount in the notes and stays out of the budget.
+    const fix = (o, key) => { const v = o[key], c = o.currency; if (!v || !c || c === target) return; if (ok(c)) { o.orig = money(v, c); o[key] = conv(v, c); } else { o.unconv = money(v, c); o[key] = 0; } };
+    R.stops.forEach(s => fix(s, 'cost')); R.bookings.forEach(b => fix(b, 'cost')); R.expenses.forEach(x => fix(x, 'amount'));
+    const good = [...curs].filter(ok), bad = [...curs].filter(c => !ok(c));
+    return { note: (good.length ? 'Amounts in ' + good.join(', ') + ' were converted to ' + target + ' at today’s rate. ' : '') + (bad.length ? 'Amounts in ' + bad.join(', ') + ' could not be converted to ' + target + (Object.keys(table).length ? '' : ' because exchange rates could not be loaded') + '. They are kept in each item’s notes and left out of the budget.' : '') };
   }
 
   function review(R, info, t) {
     const isNew = !t, range = guessRange(R);
     const exists = (title, day) => t && t.items.some(i => i.title.toLowerCase() === title.toLowerCase() && (i.day || '') === (day || ''));
     const bkExists = b => t && t.bookings.some(x => x.title.toLowerCase() === b.title.toLowerCase() && (x.start || '') === (b.start || ''));
-    const total = R.stops.length + R.bookings.length + R.expenses.length;
+    const total = R.stops.length + R.bookings.length + R.expenses.length, inClaude = !!(window.claude && typeof window.claude.use === 'function');
     const cur = isNew ? (R.trip.currency || 'SGD') : t.currency;
     const head = '<div class="muted small">Read ' + esc(info.name) + (info.pages ? ' · ' + info.pages + ' page' + (info.pages > 1 ? 's' : '') : '') + ' · ' + (info.by === 'Claude' ? 'read by Claude' : 'basic reading') + '</div>'
       + (info.convNote ? '<div class="small" style="color:var(--signal)">' + esc(info.convNote) + '</div>' : '')
-      + (info.by !== 'Claude' ? '<div class="small muted">Basic reading finds dated or timed lines, flights, hotel stays and totals. Check each item, or turn on reading by Claude below for full understanding.</div>' : '');
+      + (info.by !== 'Claude' ? '<div class="small muted">Basic reading finds dated or timed lines, flights, hotel stays and totals. Check each item' + (inClaude ? '.' : ', or turn on reading by Claude below for full understanding.') + '</div>' : '');
     let tripBlock = '';
     if (isNew) {
       tripBlock = '<section class="card flat" style="gap:10px"><h3>New trip</h3>' + fld('Trip name', inp('pname', R.trip.name || R.trip.destination || 'My trip')) + fld('Destination', inp('pdest', R.trip.destination || '', 'placeholder="City or country"'))
@@ -254,12 +261,14 @@
     }
     const row = (kind, k, checked, main, sub, flag) => '<label class="check' + '"><input type="checkbox" data-pk="' + kind + '" data-k="' + k + '"' + (checked ? ' checked' : '') + '><span style="flex:1;min-width:0"><b style="display:block;overflow-wrap:anywhere">' + main + '</b><span class="small muted">' + sub + '</span>' + (flag ? ' <span class="pill plain">' + flag + '</span>' : '') + '</span></label>';
     const startForIdx = isNew ? range.start : t.start;
-    const stopRows = R.stops.map((s, k) => { const dup = exists(s.title, s.date); return row('s', k, !dup, (s.time ? '<span class="mono" style="color:var(--accent)">' + esc(s.time) + '</span> ' : '') + esc(s.title), esc(fmtDay(s.date, s.dayIndex, startForIdx)) + (s.place && s.place !== s.title ? ' · ' + esc(s.place) : '') + (s.cost ? ' · <span class="mono">' + money(s.cost, cur) + '</span>' + (s.orig ? ' (' + esc(s.orig) + ')' : '') : ''), dup ? 'Already in trip' : ''); }).join('');
-    const bkRows = R.bookings.map((b, k) => { const dup = bkExists(b); return row('b', k, !dup, esc(b.type) + ' · ' + esc(b.title), [b.start ? fdate(b.start) + (b.time ? ' ' + b.time : '') : '', b.end && b.end !== b.start ? 'to ' + fdate(b.end) : '', b.code ? 'Ref ' + b.code : '', b.cost ? money(b.cost, cur) + (b.orig ? ' (' + b.orig + ')' : '') : ''].filter(Boolean).map(esc).join(' · '), dup ? 'Already in trip' : ''); }).join('');
-    const exRows = R.expenses.map((x, k) => row('x', k, true, esc(x.title), [x.date ? fdate(x.date) : '', x.category, money(x.amount, cur) + (x.orig ? ' (' + x.orig + ')' : '')].filter(Boolean).map(esc).join(' · '))).join('');
+    const stopRows = R.stops.map((s, k) => { const dup = exists(s.title, s.date); return row('s', k, !dup, (s.time ? '<span class="mono" style="color:var(--accent)">' + esc(s.time) + '</span> ' : '') + esc(s.title), esc(fmtDay(s.date, s.dayIndex, startForIdx)) + (s.place && s.place !== s.title ? ' · ' + esc(s.place) : '') + (s.cost ? ' · <span class="mono">' + money(s.cost, cur) + '</span>' + (s.orig ? ' (' + esc(s.orig) + ')' : '') : '') + (s.unconv ? ' · ' + esc(s.unconv) + ', in notes' : ''), dup ? 'Already in trip' : ''); }).join('');
+    const bkRows = R.bookings.map((b, k) => { const dup = bkExists(b); return row('b', k, !dup, esc(b.type) + ' · ' + esc(b.title), [b.start ? fdate(b.start) + (b.time ? ' ' + b.time : '') : '', b.end && b.end !== b.start ? 'to ' + fdate(b.end) : '', b.code ? 'Ref ' + b.code : '', b.cost ? money(b.cost, cur) + (b.orig ? ' (' + b.orig + ')' : '') : '', b.unconv ? b.unconv + ', in notes' : ''].filter(Boolean).map(esc).join(' · '), dup ? 'Already in trip' : ''); }).join('');
+    const exRows = R.expenses.map((x, k) => x.unconv
+      ? '<div class="check"><input type="checkbox" disabled aria-label="Cannot add"><span style="flex:1;min-width:0"><b style="display:block;overflow-wrap:anywhere">' + esc(x.title) + '</b><span class="small muted">' + esc([x.date ? fdate(x.date) : '', x.category, x.unconv].filter(Boolean).join(' · ')) + '</span> <span class="pill plain">Add by hand once rates load</span></span></div>'
+      : row('x', k, true, esc(x.title), [x.date ? fdate(x.date) : '', x.category, money(x.amount, cur) + (x.orig ? ' (' + x.orig + ')' : '')].filter(Boolean).map(esc).join(' · '))).join('');
     const travelers = t ? t.travelers : [{ id: 'me', name: 'Me' }];
     const body = '<div style="display:grid;gap:14px">' + head + tripBlock
-      + (total ? '' : '<div class="empty">No stops, bookings or costs were found in this document.' + (info.by !== 'Claude' ? ' Turn on reading by Claude below and try again.' : '') + '</div>')
+      + (total ? '' : '<div class="empty">No stops, bookings or costs were found in this document.' + (info.by !== 'Claude' && !inClaude ? ' Turn on reading by Claude below and try again.' : '') + '</div>')
       + (R.stops.length ? '<section class="card flat" style="gap:4px"><div class="spread"><h3>Itinerary stops (' + R.stops.length + ')</h3><button type="button" class="btn sm ghost" data-pdf="toggle" data-kind="s">Select all</button></div>' + stopRows + '</section>' : '')
       + (R.bookings.length ? '<section class="card flat" style="gap:4px"><div class="spread"><h3>Bookings (' + R.bookings.length + ')</h3><button type="button" class="btn sm ghost" data-pdf="toggle" data-kind="b">Select all</button></div>' + bkRows + '</section>' : '')
       + (R.expenses.length ? '<section class="card flat" style="gap:4px"><div class="spread"><h3>Expenses (' + R.expenses.length + ')</h3><button type="button" class="btn sm ghost" data-pdf="toggle" data-kind="x">Select all</button></div>' + exRows + (t ? fld('Paid by', '<select id="pPayer">' + travelers.map(p => '<option value="' + esc(p.id) + '">' + esc(p.name) + '</option>').join('') + '</select>') + '<div class="small muted">Split equally between all travellers. You can change the split later.</div>' : '') + '</section>' : '')
@@ -298,10 +307,10 @@
     const days = tripDays(t);
     S.forEach(s => {
       let d = s.date; if (!d && s.dayIndex && t.start) d = iso(pd(t.start) + (s.dayIndex - 1) * 864e5);
-      const inTrip = d && days.includes(d), note = [s.notes, !inTrip && d ? 'Planned for ' + fdate(d) : ''].filter(Boolean).join('\n');
+      const inTrip = d && days.includes(d), note = [s.notes, !inTrip && d ? 'Planned for ' + fdate(d) : '', s.unconv ? 'Cost ' + s.unconv + ' (not converted)' : ''].filter(Boolean).join('\n');
       t.items.push({ id: uid(), title: s.title, day: inTrip ? d : '', order: (inTrip ? dayItems(t, d).length : 1000 + t.items.length), time: s.time, kind: s.kind, place: s.place ? { name: s.place } : null, cost: s.cost || 0, notes: note, done: false, imported: true });
     });
-    B.forEach(b => t.bookings.push({ id: uid(), type: b.type, provider: b.provider, title: b.title, from: b.from, to: b.to, start: b.start, time: b.time, end: b.end, code: b.code, place: b.place ? { name: b.place } : null, cost: b.cost || 0, paid: b.paid, notes: [b.notes, b.orig ? 'Originally ' + b.orig : ''].filter(Boolean).join('\n') }));
+    B.forEach(b => t.bookings.push({ id: uid(), type: b.type, provider: b.provider, title: b.title, from: b.from, to: b.to, start: b.start, time: b.time, end: b.end, code: b.code, place: b.place ? { name: b.place } : null, cost: b.cost || 0, paid: b.paid, notes: [b.notes, b.orig ? 'Originally ' + b.orig : '', b.unconv ? 'Cost ' + b.unconv + ' (not converted)' : ''].filter(Boolean).join('\n') }));
     X.forEach(x => { const sh = {}; t.travelers.forEach(p => { sh[p.id] = 1; }); t.expenses.push({ id: uid(), title: x.title, amount: x.amount, date: x.date || today(), paidBy: payer, cat: x.category, split: 'equal', shares: sh }); });
   }
   async function locateDest(id) {
@@ -377,8 +386,10 @@
     let R = null, by = 'basic';
     if (ai) {
       try { const r = await claudeRead(src, ctx); if (r) { R = clean(r.data, ctx); by = 'Claude'; } }
-      catch (e) { console.warn(e); toast(e.code === 'bad_key' ? 'Your Claude API key was rejected. Using basic reading.' : 'Claude could not read it this time. Using basic reading.'); }
+      catch (e) { console.warn(e); toast(e.code === 'bad_key' ? 'Your Claude API key was rejected. Using basic reading.' : e.code === 'timeout' ? 'Claude took too long to answer. Using basic reading.' : e.code === 'not_granted' ? 'Claude was not allowed to read it. Using basic reading.' : 'Claude could not read it this time. Using basic reading.'); }
     }
+    const count = X => X.stops.length + X.bookings.length + X.expenses.length;
+    if (R && !count(R) && src.text) { const B = clean(basicRead(src.text, ctx), ctx); if (count(B)) { R = B; by = 'basic'; toast('Claude found nothing to add, so basic reading was used.'); } }
     if (!R) R = clean(basicRead(src.text || '', ctx), ctx);
     const target = ctx.trip ? ctx.trip.currency : (R.trip.currency || 'SGD');
     const conv = await convertTo(R, target);
