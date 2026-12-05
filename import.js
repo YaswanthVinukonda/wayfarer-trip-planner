@@ -421,5 +421,5 @@
     else if (a === 'delkey') { try { localStorage.removeItem(AIKEY); } catch (er) { /* ignore */ } toast('Key removed. Basic reading will be used.'); const d = b.closest('details'); if (d) d.outerHTML = aiSettingsHtml(); }
   });
 
-  window.WayfarerImport = { basicRead, clean, findDates, findAmount, findTime, parseNum };
+  window.WayfarerImport = { basicRead, clean, findDates, findAmount, findTime, parseNum, review, convertTo, claudeInArtifact, apiKey, withTimeout, parseJSON, aiSettingsHtml, MODEL };
 })();
